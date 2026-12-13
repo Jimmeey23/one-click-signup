@@ -125,3 +125,32 @@ describe("Partial submission cleanup", () => {
     assert.equal(partialPruneFilter({ ...BASE, email: "", phoneE164: "" }), null);
   });
 });
+
+describe("adIdsFromLandingPage", () => {
+  it("lifts Meta and Google ids out of the landing page", async () => {
+    const { adIdsFromLandingPage } = await import("./submission-store.helpers.ts");
+    assert.deepEqual(
+      adIdsFromLandingPage("https://x.com/signup-01?utm_source=ig&ad_id=120220000000000001&adset_id=120210000000000001&campaign_id=120200000000000001&site_source_name=ig&placement=Instagram_Reels&fbclid=IwAR"),
+      { ad_id: "120220000000000001", adset_id: "120210000000000001", campaign_id: "120200000000000001", site_source: "ig", placement: "Instagram_Reels" },
+    );
+    assert.deepEqual(adIdsFromLandingPage("https://x.com/?gclid=abc&ad_id=700000000001&adgroup_id=150000000001&gbraid=0AAA"), {
+      ad_id: "700000000001",
+      adgroup_id: "150000000001",
+      gbraid: "0AAA",
+    });
+  });
+
+  it("ignores unexpanded macros, non-numeric ids and missing urls", async () => {
+    const { adIdsFromLandingPage } = await import("./submission-store.helpers.ts");
+    assert.deepEqual(adIdsFromLandingPage("https://x.com/?ad_id={{ad.id}}&campaign_id=summer"), {});
+    assert.deepEqual(adIdsFromLandingPage(null), {});
+    assert.deepEqual(adIdsFromLandingPage("https://x.com/signup-01"), {});
+  });
+
+  it("buildSubmissionRow only adds the ad columns when present", () => {
+    const row = buildSubmissionRow({ landingPage: "https://x.com/?ad_id=120220000000000001" } as LeadCapturePayload, { ok: true });
+    assert.equal(row.ad_id, "120220000000000001");
+    const bare = buildSubmissionRow({ landingPage: "https://x.com/" } as LeadCapturePayload, { ok: true });
+    assert.equal("ad_id" in bare, false);
+  });
+});

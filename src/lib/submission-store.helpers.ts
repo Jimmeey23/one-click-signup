@@ -54,7 +54,59 @@ export type SubmissionRow = {
   lead_webhook_ok: boolean | null;
   lead_webhook_error: string | null;
   raw: Record<string, unknown>;
+} & AdIdColumns;
+
+/**
+ * Ad-level ids carried in the landing-page URL by the Meta URL parameters
+ * (ad_id={{ad.id}} …) and the Google final-URL suffix (ad_id={creative} …), plus
+ * Google's iOS click ids. Only present keys are sent (see 20261213 migration).
+ */
+export type AdIdColumns = {
+  ad_id?: string;
+  adset_id?: string;
+  adgroup_id?: string;
+  campaign_id?: string;
+  gbraid?: string;
+  wbraid?: string;
+  site_source?: string;
+  placement?: string;
 };
+
+const AD_ID_PARAMS: Record<string, keyof AdIdColumns> = {
+  ad_id: "ad_id",
+  adset_id: "adset_id",
+  adgroup_id: "adgroup_id",
+  campaign_id: "campaign_id",
+  gbraid: "gbraid",
+  wbraid: "wbraid",
+  site_source: "site_source",
+  site_source_name: "site_source",
+  placement: "placement",
+};
+const NUMERIC_ID = new Set<keyof AdIdColumns>(["ad_id", "adset_id", "adgroup_id", "campaign_id"]);
+
+/** Pull ad ids out of a landing-page URL. Unexpanded macros and non-numeric ids are ignored. */
+export function adIdsFromLandingPage(url: string | null | undefined): AdIdColumns {
+  const out: AdIdColumns = {};
+  if (!url) return out;
+  const query = url.includes("?") ? url.slice(url.indexOf("?") + 1) : url.includes("#") ? url.slice(url.indexOf("#") + 1) : "";
+  for (const pair of query.replace("#", "&").split("&")) {
+    const eq = pair.indexOf("=");
+    if (eq <= 0) continue;
+    const col = AD_ID_PARAMS[pair.slice(0, eq).toLowerCase()];
+    if (!col || out[col]) continue;
+    let value = pair.slice(eq + 1);
+    try {
+      value = decodeURIComponent(value.replace(/\+/g, " ")).trim();
+    } catch {
+      continue;
+    }
+    if (!value || /[{}]/.test(value) || value.length > 200) continue;
+    if (NUMERIC_ID.has(col) && !/^\d{5,25}$/.test(value)) continue;
+    out[col] = value;
+  }
+  return out;
+}
 
 /** Empty strings are stored as null so "not provided" and "provided blank" do not blur. */
 function orNull(value: string | undefined | null): string | null {
@@ -122,6 +174,7 @@ export function buildSubmissionRow(
     landing_page: orNull(payload.landingPage),
     meta_event_id: orNull(payload.metaEventId),
     member_id: payload.memberId ?? null,
+    ...adIdsFromLandingPage(payload.landingPage),
     ...submissionOutcomeColumns(outcome),
     raw: { ...payload } as Record<string, unknown>,
   };
