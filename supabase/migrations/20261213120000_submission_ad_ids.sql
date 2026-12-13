@@ -1,8 +1,8 @@
 -- Ad-level attribution ids, lifted from the landing-page URL at insert time.
 -- Additive and nullable: existing rows and queries are unaffected.
--- APPLY THIS BEFORE DEPLOYING THE MATCHING APP CODE: the app only sends these
--- columns when the landing page carried a value, but a value sent to a database
--- without the column would make PostgREST reject that row.
+-- Safe in either order: if the app ships first, inserts that carry these columns
+-- fall back to a retry without them (values stay in raw.landingPage) until this
+-- migration runs.
 alter table public.signup_submissions
   add column if not exists ad_id text,
   add column if not exists adset_id text,

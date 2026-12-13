@@ -15,6 +15,20 @@ import {
   type SubmissionWebhookOutcome,
 } from "./submission-store.helpers.ts";
 
+/** Columns added by later migrations; dropped and retried if the database lacks them. */
+const OPTIONAL_COLUMNS = new Set([
+  "lead_source",
+  "quiz_answers",
+  "ad_id",
+  "adset_id",
+  "adgroup_id",
+  "campaign_id",
+  "gbraid",
+  "wbraid",
+  "site_source",
+  "placement",
+]);
+
 function submissionStoreConfig() {
   const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -57,16 +71,18 @@ export async function recordSubmission(
         body: JSON.stringify(body),
       });
     let res = await post(row);
-    // PGRST204 = unknown column: the optional quiz columns are not migrated yet. Keep the
-    // row (the values are still in `raw`) rather than losing the submission.
-    if (!res.ok && res.status === 400 && ("lead_source" in row || "quiz_answers" in row)) {
+    // PGRST204 = unknown column: an optional column (quiz answers, ad ids) is not migrated
+    // yet. Keep the row (the values are still in `raw`) rather than losing the submission.
+    const optional = Object.keys(row).filter((k) => OPTIONAL_COLUMNS.has(k));
+    if (!res.ok && res.status === 400 && optional.length > 0) {
       const detail = await res
         .clone()
         .text()
         .catch(() => "");
       if (detail.includes("PGRST204")) {
-        const { lead_source: _ls, quiz_answers: _qa, ...fallback } = row;
-        console.warn("Submission store missing quiz columns - retrying without them");
+        const fallback: Record<string, unknown> = { ...row };
+        for (const k of optional) delete fallback[k];
+        console.warn(`Submission store missing optional columns (${optional.join(", ")}) - retrying without them`);
         res = await post(fallback);
       }
     }
