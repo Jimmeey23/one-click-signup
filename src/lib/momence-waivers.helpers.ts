@@ -1,8 +1,5 @@
 export type PredefinedWaiverType =
-  | "waiver"
-  | "membership-waiver"
-  | "child-waiver"
-  | "privacy-policy";
+  "waiver" | "membership-waiver" | "child-waiver" | "privacy-policy";
 
 export type HandwrittenElementPoint = {
   x: number;

@@ -89,7 +89,11 @@ const NUMERIC_ID = new Set<keyof AdIdColumns>(["ad_id", "adset_id", "adgroup_id"
 export function adIdsFromLandingPage(url: string | null | undefined): AdIdColumns {
   const out: AdIdColumns = {};
   if (!url) return out;
-  const query = url.includes("?") ? url.slice(url.indexOf("?") + 1) : url.includes("#") ? url.slice(url.indexOf("#") + 1) : "";
+  const query = url.includes("?")
+    ? url.slice(url.indexOf("?") + 1)
+    : url.includes("#")
+      ? url.slice(url.indexOf("#") + 1)
+      : "";
   for (const pair of query.replace("#", "&").split("&")) {
     const eq = pair.indexOf("=");
     if (eq <= 0) continue;

@@ -127,34 +127,6 @@ const PartialLeadInput = z.object({
   metaEventId: z.string().max(100).optional(),
 });
 
-const LeadAndOpenBarreInput = z.object({
-  firstName: z.string().trim().min(1).max(100),
-  lastName: z.string().trim().min(1).max(100),
-  email: z.string().trim().email().max(150),
-  countryCode: z.string().regex(/^\+\d{1,4}$/),
-  phoneNumber: z
-    .string()
-    .trim()
-    .min(5)
-    .max(20)
-    .regex(/^[0-9 -]+$/),
-  homeLocationId: z.number().int().positive(),
-  whatsappConsent: z.boolean().optional().default(false),
-  whatsappConsentAt: z.string().max(40).optional(),
-  // Tracking
-  utmSource: z.string().max(200).optional(),
-  utmMedium: z.string().max(200).optional(),
-  utmCampaign: z.string().max(200).optional(),
-  utmTerm: z.string().max(200).optional(),
-  utmContent: z.string().max(200).optional(),
-  gclid: z.string().max(200).optional(),
-  fbclid: z.string().max(META_CLICK_ID_MAX_LENGTH).optional(),
-  referrer: z.string().max(500).optional(),
-  landingPage: z.string().max(500).optional(),
-  abVariant: z.string().max(20).optional(),
-  classType: z.string().max(100).optional(),
-});
-
 type RespondAttempt = {
   path: string;
   method?: "GET" | "POST" | "PUT";
@@ -337,7 +309,10 @@ async function findRespondIoContactId(
   return null;
 }
 
-async function syncRespondIoContactAndConversation(payload: LeadCapturePayload): Promise<void> {
+async function syncRespondIoContactAndConversation(
+  payload: LeadCapturePayload,
+  { sendWelcome = true }: { sendWelcome?: boolean } = {},
+): Promise<void> {
   const apiKey = process.env.RESPONDIO_API_KEY?.trim();
   if (!apiKey) {
     console.warn("RESPONDIO_API_KEY not set - skipping Respond.io contact sync");
@@ -409,7 +384,8 @@ async function syncRespondIoContactAndConversation(payload: LeadCapturePayload):
   ];
   // Every completed signup gets the welcome template, existing contact or not. A partial
   // never does: it fires before submit, so sending there too would message everyone twice.
-  if (payload.stage !== "partial") {
+  // A repeat of a submission sent shortly before already got the welcome the first time.
+  if (payload.stage !== "partial" && sendWelcome) {
     followUps.push({
       path: `/contact/${identifier}/message`,
       body: buildRespondIoWelcomeTemplateMessage(
@@ -501,6 +477,13 @@ export function webhookSourceId(sourceId: string | undefined, isBengaluru: boole
 
 export const DEFAULT_LEADS_SOURCE_ID = "8082";
 
+/** True when a lead belongs to the Bengaluru Momence host (by landing page or by studio). */
+export function isBengaluruLeadHost(
+  payload: Pick<LeadCapturePayload, "abVariant" | "homeLocationId">,
+): boolean {
+  return payload.abVariant === "bengaluru" || isBengaluruLocation(payload.homeLocationId);
+}
+
 export function webhookCenterForLocationId(homeLocationId: number | undefined): string {
   if (homeLocationId === 22116) return "Kenkere House";
   if (homeLocationId === 36372) return "The Studio - By Copper & Cloves";
@@ -519,9 +502,12 @@ function requestClientMeta(): MetaRequestContext {
 }
 
 /** respond.io is follow-up tooling, never a reason to fail a signup, so it only ever logs. */
-async function syncRespondIoQuietly(payload: LeadCapturePayload): Promise<void> {
+async function syncRespondIoQuietly(
+  payload: LeadCapturePayload,
+  options?: { sendWelcome?: boolean },
+): Promise<void> {
   try {
-    await syncRespondIoContactAndConversation(payload);
+    await syncRespondIoContactAndConversation(payload, options);
   } catch (respondError) {
     console.error(
       "Respond.io sync failed",
@@ -534,7 +520,11 @@ async function sendLeadToMomence(
   payload: LeadCapturePayload,
 ): Promise<{ ok: boolean; error?: string }> {
   const isBengaluru = payload.abVariant === "bengaluru";
-  const token = isBengaluru
+  // Which Momence host receives the lead follows the studio as well as the landing page: a
+  // Route Builder or Juniors signup for a Bengaluru studio carries no "bengaluru" variant,
+  // and was being filed under the Mumbai host. Copy and UTM defaults still key off the page.
+  const isBengaluruHost = isBengaluruLeadHost(payload);
+  const token = isBengaluruHost
     ? process.env.MOMENCE_API_TOKEN_BLR?.trim() || BENGALURU_LEADS_FALLBACK_TOKEN
     : process.env.MOMENCE_API_TOKEN;
   if (!token) {
@@ -546,7 +536,7 @@ async function sendLeadToMomence(
       token,
       // The route's chosen source, falling back to the studio default. Bengaluru posts to a
       // different host whose source ids are its own, so a Mumbai id is never applied there.
-      sourceId: isBengaluru ? BENGALURU_LEADS_SOURCE_ID : payload.sourceId?.trim() || "8082",
+      sourceId: webhookSourceId(payload.sourceId, isBengaluruHost),
       firstName: payload.firstName,
       lastName: payload.lastName,
       email: payload.email,
@@ -591,7 +581,7 @@ async function sendLeadToMomence(
       ...(payload.sourceForm ? { source_form: payload.sourceForm } : {}),
     };
 
-    const leadsHostId = isBengaluru ? BENGALURU_LEADS_HOST_ID : 13752;
+    const leadsHostId = isBengaluruHost ? BENGALURU_LEADS_HOST_ID : MOMENCE_HOST_ID;
     const res = await fetch(
       `https://api.momence.com/integrations/customer-leads/${leadsHostId}/collect`,
       {
@@ -678,9 +668,6 @@ export async function captureLead(
     return outcome;
   }
 
-  // Every submission reaches respond.io, whether or not Momence gets the lead.
-  await syncRespondIoQuietly(payload);
-
   // Stored with no verdict yet; filled in below once we know what happened.
   const stored = await recordSubmission(payload, { ok: false, skipped: true });
   if (!stored.stored) {
@@ -688,6 +675,10 @@ export async function captureLead(
   }
 
   const duplicate = stored.row ? await earlierDuplicateSubmission(payload, stored.row) : null;
+
+  // Every submission reaches respond.io, whether or not Momence gets the lead. A repeat
+  // still updates the contact but does not send the WhatsApp welcome a second time.
+  await syncRespondIoQuietly(payload, { sendWelcome: !duplicate });
 
   let outcome: SubmissionWebhookOutcome;
   if (duplicate) {
@@ -955,68 +946,6 @@ export const sendClassBookingCompleteRegistrationCapi = createServerFn({ method:
     }
   });
 
-export const createLeadAndAssignOpenBarre = createServerFn({ method: "POST" })
-  .inputValidator((input: unknown) => LeadAndOpenBarreInput.parse(input))
-  .handler(async ({ data }) => {
-    const phoneE164 = `${data.countryCode}${data.phoneNumber.replace(/[^0-9]/g, "")}`;
-
-    const memberRequest = buildHostMemberCreateRequest({
-      firstName: data.firstName,
-      lastName: data.lastName,
-      email: data.email,
-      phoneNumber: phoneE164,
-      homeLocationId: data.homeLocationId,
-    });
-
-    const created = await momenceFetch<{ memberId: number }>(memberRequest.path, {
-      method: memberRequest.method,
-      body: JSON.stringify(memberRequest.body),
-    });
-
-    const checkoutRequest = buildOpenBarreCheckoutRequestForLocation({
-      memberId: created.memberId,
-      homeLocationId: data.homeLocationId,
-    });
-
-    await momenceFetch(checkoutRequest.path, {
-      method: "POST",
-      body: JSON.stringify(checkoutRequest.body),
-    });
-
-    const lead = await captureLead({
-      firstName: memberRequest.body.firstName,
-      lastName: memberRequest.body.lastName,
-      email: data.email,
-      phoneE164,
-      center: webhookCenterForLocationId(data.homeLocationId),
-      homeLocationId: data.homeLocationId,
-      waiverAccepted: true,
-      whatsappConsent: data.whatsappConsent ?? false,
-      whatsappConsentAt: data.whatsappConsentAt,
-      utmSource: data.utmSource,
-      utmMedium: data.utmMedium,
-      utmCampaign: data.utmCampaign,
-      utmTerm: data.utmTerm,
-      utmContent: data.utmContent,
-      gclid: data.gclid,
-      fbclid: data.fbclid,
-      referrer: data.referrer,
-      landingPage: data.landingPage,
-      abVariant: data.abVariant,
-      classType: data.classType,
-      memberId: created.memberId,
-      stage: "completed",
-    });
-
-    return {
-      memberId: created.memberId,
-      openBarreAssigned: true,
-      leadCaptured: lead.ok,
-      leadError: lead.error ?? null,
-      repeat: lead.repeat === true,
-    };
-  });
-
 // Fires as soon as a visitor has entered contact details but before they finish
 // the waiver/booking steps, so an abandoned form still reaches respond.io for
 // follow-up instead of vanishing with zero trace.
@@ -1058,57 +987,6 @@ export const captureLeadPartial = createServerFn({ method: "POST" })
     });
 
     return { leadCaptured: lead.ok, leadError: lead.error ?? null };
-  });
-
-// Kept for backwards compatibility; the classes page now uses the Momence widget.
-const ListSessionsInput = z.object({
-  locationId: z.number().int().positive(),
-});
-
-type HostSession = {
-  id: number;
-  name: string;
-  type: string;
-  description: string | null;
-  startsAt: string;
-  endsAt: string;
-  durationInMinutes: number;
-  capacity: number | null;
-  bookingCount: number;
-  isCancelled: boolean;
-  teacher?: { firstName?: string; lastName?: string } | null;
-  inPersonLocation?: { name?: string } | null;
-  bannerImageUrl?: string | null;
-};
-
-export const listUpcomingSessions = createServerFn({ method: "POST" })
-  .inputValidator((input: unknown) => ListSessionsInput.parse(input))
-  .handler(async ({ data }) => {
-    const params = new URLSearchParams({
-      page: "0",
-      pageSize: "50",
-      sortBy: "startsAt",
-      sortOrder: "ASC",
-      locationId: String(data.locationId),
-      startAfter: new Date().toISOString(),
-    });
-    const res = await momenceFetch<{ payload: HostSession[] }>(
-      `/host/sessions?${params.toString()}`,
-    );
-    return { sessions: res.payload.filter((s) => !s.isCancelled) };
-  });
-
-const BookInput = z.object({
-  sessionId: z.number().int().positive(),
-  memberId: z.number().int().positive(),
-});
-
-export const bookSession = createServerFn({ method: "POST" })
-  .inputValidator((input: unknown) => BookInput.parse(input))
-  .handler(async ({ data }) => {
-    throw new Error(
-      `Direct free session booking is disabled. Book member ${data.memberId} into session ${data.sessionId} through bookWithMembership instead.`,
-    );
   });
 
 // --- Shareable route enrolment -------------------------------------------------------
@@ -1159,9 +1037,10 @@ export const signupEnrollAndBookRoute = createServerFn({ method: "POST" })
     const { membershipId: requestedMembershipId, sessionId, ...signupData } = data;
     const membershipId =
       requestedMembershipId ?? defaultMembershipIdForLocation(signupData.homeLocationId);
-    const free =
-      isFreeMembershipId(membershipId) ||
-      membershipId === defaultMembershipIdForLocation(signupData.homeLocationId);
+    // Only a membership the catalog marks free is granted at price 0. The studio default
+    // used to count as free too, but Bengaluru's defaults are the paid intro packs, so a
+    // Bengaluru route handed them out for nothing; those now go through Stripe instead.
+    const free = isFreeMembershipId(membershipId);
 
     // Create the member and sign the waivers, but skip the built-in Open Barre grant so
     // the route's own membership choice is the only one applied.

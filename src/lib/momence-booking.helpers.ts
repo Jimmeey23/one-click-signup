@@ -178,7 +178,8 @@ export function buildOpenBarreCheckoutRequestForLocation({
       membershipId: BENGALURU_INDIRANAGAR_MEMBERSHIP_ID,
       attemptedPriceInCurrency: BENGALURU_INDIRANAGAR_STRIPE_CHARGE_PRICE_INR,
       paymentMethodType: "custom",
-      customPaymentMethodId: MOMENCE_STRIPE_LINK_CUSTOM_PAYMENT_METHOD_ID,
+      // Custom payment methods are per host; Indiranagar sits on the Bengaluru host.
+      customPaymentMethodId: BENGALURU_STRIPE_LINK_CUSTOM_PAYMENT_METHOD_ID,
     });
   }
 

@@ -9,7 +9,7 @@ export const Route = createFileRoute("/share/$shareId")({
     const title = decoded?.eventName
       ? `${decoded.eventName} - Physique 57 India`
       : "Physique 57 India";
-    return { meta: [{ title }] };
+    return { meta: [{ title }, { name: "robots", content: "noindex, nofollow" }] };
   },
   component: ShareRoutePage,
 });

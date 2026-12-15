@@ -12,6 +12,9 @@ function normalizedPhoneHash(phoneE164: string): string {
   return sha256(phoneE164.replace(/[^0-9]/g, ""));
 }
 
+// Graph API versions are retired about two years after release; v21.0 dates from Oct 2024.
+const META_GRAPH_API_VERSION = "v24.0";
+
 export type MetaCapiUserData = {
   email?: string;
   phoneE164?: string;
@@ -90,7 +93,7 @@ export async function sendMetaCapiEvent(input: MetaCapiEventInput): Promise<void
 
   try {
     const res = await fetch(
-      `https://graph.facebook.com/v21.0/${pixelId}/events?access_token=${encodeURIComponent(accessToken)}`,
+      `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${pixelId}/events?access_token=${encodeURIComponent(accessToken)}`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },

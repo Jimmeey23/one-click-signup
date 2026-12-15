@@ -82,7 +82,9 @@ export async function recordSubmission(
       if (detail.includes("PGRST204")) {
         const fallback: Record<string, unknown> = { ...row };
         for (const k of optional) delete fallback[k];
-        console.warn(`Submission store missing optional columns (${optional.join(", ")}) - retrying without them`);
+        console.warn(
+          `Submission store missing optional columns (${optional.join(", ")}) - retrying without them`,
+        );
         res = await post(fallback);
       }
     }

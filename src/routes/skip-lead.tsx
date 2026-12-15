@@ -5,6 +5,7 @@ export const Route = createFileRoute("/skip-lead")({
   head: () => ({
     meta: [
       { title: "Physique 57 India - Discover the workout everyone talks about." },
+      { name: "robots", content: "noindex, nofollow" },
       {
         name: "description",
         content:
@@ -16,8 +17,7 @@ export const Route = createFileRoute("/skip-lead")({
       },
       {
         property: "og:description",
-        content:
-          "Book your first 57-minute Barre 57 class at Physique 57 in Mumbai.",
+        content: "Book your first 57-minute Barre 57 class at Physique 57 in Mumbai.",
       },
     ],
   }),

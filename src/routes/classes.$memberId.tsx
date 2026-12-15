@@ -85,7 +85,13 @@ const logoUrl = "/physique57-logo.png";
 
 export const Route = createFileRoute("/classes/$memberId")({
   validateSearch: searchSchema,
-  head: () => ({ meta: [{ title: "Your Classes - Physique 57 India" }] }),
+  head: () => ({
+    meta: [
+      { title: "Your Classes - Physique 57 India" },
+      // Member-specific page: keep it out of search indexes.
+      { name: "robots", content: "noindex, nofollow" },
+    ],
+  }),
   component: ClassesPage,
 });
 

@@ -92,11 +92,17 @@ export const listSessions = createServerFn({ method: "POST" })
         | HostSession[]
         | { payload?: HostSession[] | { sessions?: HostSession[] }; sessions?: HostSession[] }
       >(`/host/33905/sessions?${readonlyParams.toString()}`);
-      payload = Array.isArray(res)
+      const all = Array.isArray(res)
         ? res
         : Array.isArray(res.payload)
           ? res.payload
           : (res.payload?.sessions ?? res.sessions ?? []);
+      // The readonly endpoint takes no end date, so keep to the same window the public API
+      // is asked for at every other studio.
+      payload = all.filter((s) => {
+        const startsAt = Date.parse(s.startsAt);
+        return Number.isNaN(startsAt) || startsAt < end.getTime();
+      });
     } else {
       const res = await momenceFetch<{ payload: HostSession[] }>(
         `/host/sessions?${params.toString()}`,

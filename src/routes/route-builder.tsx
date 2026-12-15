@@ -158,6 +158,7 @@ export const Route = createFileRoute("/route-builder")({
   head: () => ({
     meta: [
       { title: "Route Builder - Physique 57 India" },
+      { name: "robots", content: "noindex, nofollow" },
       {
         name: "description",
         content: "Create a shareable event route with key booking details and tracking metadata.",

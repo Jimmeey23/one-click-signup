@@ -1,4 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
+import { getRequest } from "@tanstack/react-start/server";
 import Stripe from "stripe";
 import { z } from "zod";
 import {
@@ -62,6 +63,62 @@ async function getStripeClient(): Promise<Stripe> {
   });
   cachedStripeKey = stripeSecretKey;
   return cachedStripe;
+}
+
+/**
+ * A session can be "complete" while still "unpaid" (delayed payment methods), so only the
+ * payment status decides. async_payment_succeeded arrives once such a payment clears.
+ */
+function assertCheckoutSessionPaid(checkoutSession: Stripe.Checkout.Session) {
+  if (
+    checkoutSession.payment_status !== "paid" &&
+    checkoutSession.payment_status !== "no_payment_required"
+  ) {
+    throw new Error("Stripe Checkout session is not paid yet.");
+  }
+}
+
+/**
+ * The success page and the webhook can fulfil the same payment at the same moment, and
+ * each would see no membership yet and buy one. Calls for a checkout already in flight on
+ * this instance share that run instead of starting a second.
+ */
+const fulfilmentsInFlight = new Map<string, Promise<unknown>>();
+
+function fulfilOnce<T>(checkoutSessionId: string, run: () => Promise<T>): Promise<T> {
+  const existing = fulfilmentsInFlight.get(checkoutSessionId);
+  if (existing) return existing as Promise<T>;
+  const promise = run().finally(() => fulfilmentsInFlight.delete(checkoutSessionId));
+  fulfilmentsInFlight.set(checkoutSessionId, promise);
+  return promise;
+}
+
+/** Hosts this request was served on; checkout must only ever return the member here. */
+function requestHosts(): Set<string> {
+  const hosts = new Set<string>();
+  try {
+    const request = getRequest();
+    const headers = request?.headers;
+    for (const value of [headers?.get("x-forwarded-host"), headers?.get("host")]) {
+      for (const host of value?.split(",") ?? []) {
+        if (host.trim()) hosts.add(host.trim().toLowerCase());
+      }
+    }
+    if (request?.url) hosts.add(new URL(request.url).host.toLowerCase());
+  } catch {
+    // No request context: nothing to compare against.
+  }
+  return hosts;
+}
+
+function assertSameSiteRedirects(...urls: string[]) {
+  const hosts = requestHosts();
+  if (hosts.size === 0) return;
+  for (const url of urls) {
+    if (!hosts.has(new URL(url).host.toLowerCase())) {
+      throw new Error("Checkout return URLs must point back to this site.");
+    }
+  }
 }
 
 function parseCheckoutMetadata(metadata: Stripe.Metadata | null | undefined) {
@@ -145,16 +202,23 @@ function isAlreadyFulfilledBookingError(error: unknown): boolean {
   );
 }
 
-export async function fulfillNewcomersCheckoutSession(
+export function fulfillNewcomersCheckoutSession(
+  checkoutSessionId: string,
+  expected?: z.infer<typeof CompleteCheckoutInput>,
+) {
+  return fulfilOnce(checkoutSessionId, () =>
+    fulfillNewcomersCheckoutSessionNow(checkoutSessionId, expected),
+  );
+}
+
+async function fulfillNewcomersCheckoutSessionNow(
   checkoutSessionId: string,
   expected?: z.infer<typeof CompleteCheckoutInput>,
 ) {
   const stripe = await getStripeClient();
   const checkoutSession = await stripe.checkout.sessions.retrieve(checkoutSessionId);
 
-  if (checkoutSession.payment_status !== "paid" && checkoutSession.status !== "complete") {
-    throw new Error("Stripe Checkout session is not paid yet.");
-  }
+  assertCheckoutSessionPaid(checkoutSession);
 
   const metadata = parseCheckoutMetadata(checkoutSession.metadata);
   assertCheckoutMatchesExpected(metadata, expected);
@@ -265,16 +329,23 @@ async function ensureBengaluruMembership({
   );
 }
 
-export async function fulfillBengaluruCheckoutSession(
+export function fulfillBengaluruCheckoutSession(
+  checkoutSessionId: string,
+  expected?: z.infer<typeof CompleteCheckoutInput>,
+) {
+  return fulfilOnce(checkoutSessionId, () =>
+    fulfillBengaluruCheckoutSessionNow(checkoutSessionId, expected),
+  );
+}
+
+async function fulfillBengaluruCheckoutSessionNow(
   checkoutSessionId: string,
   expected?: z.infer<typeof CompleteCheckoutInput>,
 ) {
   const stripe = await getStripeClient();
   const checkoutSession = await stripe.checkout.sessions.retrieve(checkoutSessionId);
 
-  if (checkoutSession.payment_status !== "paid" && checkoutSession.status !== "complete") {
-    throw new Error("Stripe Checkout session is not paid yet.");
-  }
+  assertCheckoutSessionPaid(checkoutSession);
 
   const metadata = parseCheckoutMetadata(checkoutSession.metadata);
   assertBengaluruCheckoutMatchesExpected(metadata, expected);
@@ -303,15 +374,19 @@ export async function fulfillBengaluruCheckoutSession(
   }
 }
 
-async function fulfillCheckoutSessionByMetadata(checkoutSessionId: string) {
+/** Returns false for a checkout this app did not create (no booking metadata on it). */
+async function fulfillCheckoutSessionByMetadata(checkoutSessionId: string): Promise<boolean> {
   const stripe = await getStripeClient();
   const checkoutSession = await stripe.checkout.sessions.retrieve(checkoutSessionId);
-  const metadata = parseCheckoutMetadata(checkoutSession.metadata);
+  const parsed = CheckoutMetadataSchema.safeParse(checkoutSession.metadata ?? {});
+  if (!parsed.success) return false;
 
-  if (isBengaluruLocation(metadata.homeLocationId)) {
-    return fulfillBengaluruCheckoutSession(checkoutSessionId);
+  if (isBengaluruLocation(parsed.data.homeLocationId)) {
+    await fulfillBengaluruCheckoutSession(checkoutSessionId);
+  } else {
+    await fulfillNewcomersCheckoutSession(checkoutSessionId);
   }
-  return fulfillNewcomersCheckoutSession(checkoutSessionId);
+  return true;
 }
 
 export async function handleStripeWebhook(rawBody: string, signature: string | null) {
@@ -328,8 +403,14 @@ export async function handleStripeWebhook(rawBody: string, signature: string | n
     event.type === "checkout.session.async_payment_succeeded"
   ) {
     const session = event.data.object as Stripe.Checkout.Session;
-    await fulfillCheckoutSessionByMetadata(session.id);
-    return { received: true as const, fulfilled: true as const };
+    // checkout.session.completed also fires for delayed payment methods before the money
+    // clears; that one is fulfilled on async_payment_succeeded instead of erroring here.
+    if (event.type === "checkout.session.completed" && session.payment_status === "unpaid") {
+      return { received: true as const, fulfilled: false as const };
+    }
+    // Other products on the same Stripe account are acknowledged, not retried forever.
+    const fulfilled = await fulfillCheckoutSessionByMetadata(session.id);
+    return { received: true as const, fulfilled };
   }
 
   return { received: true as const, fulfilled: false as const };
@@ -342,6 +423,7 @@ export const createNewcomersCheckoutSession = createServerFn({ method: "POST" })
       throw new Error("This class does not require the paid checkout flow.");
     }
 
+    assertSameSiteRedirects(data.successUrl, data.cancelUrl);
     const stripe = await getStripeClient();
     const params = buildNewcomersCheckoutSessionParams(data);
     const checkoutSession = await stripe.checkout.sessions.create(params);
@@ -371,6 +453,7 @@ export const createBengaluruCheckoutSession = createServerFn({ method: "POST" })
       throw new Error("This location does not use the Bengaluru intro pack checkout flow.");
     }
 
+    assertSameSiteRedirects(data.successUrl, data.cancelUrl);
     const stripe = await getStripeClient();
     const params = buildBengaluruCheckoutSessionParams(data);
     const checkoutSession = await stripe.checkout.sessions.create(params);

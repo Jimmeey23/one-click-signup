@@ -16,8 +16,7 @@ const landingHead = () => ({
     },
     {
       property: "og:description",
-      content:
-        "Book your first 57-minute Barre 57 class at Physique 57 in Mumbai.",
+      content: "Book your first 57-minute Barre 57 class at Physique 57 in Mumbai.",
     },
     { property: "og:image", content: groupBarre },
     { name: "twitter:image", content: groupBarre },
