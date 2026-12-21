@@ -41,7 +41,7 @@ import {
   type LeadCapturePayload,
   type SignupAndEnrollDependencies,
 } from "./signup-and-enroll.helpers.ts";
-import type { SubmissionWebhookOutcome } from "./submission-store.helpers.ts";
+import { runCaptureLead } from "./lead-capture.helpers.ts";
 
 const SignatureSchema = z.object({
   documentId: z.number().int().positive(),
@@ -638,77 +638,33 @@ async function sendLeadToMomence(
 }
 
 /**
- * Stores the submission, then decides whether it goes on to Momence.
+ * Stores the submission, then decides what else it reaches - see runCaptureLead in
+ * lead-capture.helpers.ts for the rules. In short: a person who already submitted inside
+ * the repeat window is folded into their earlier row and sent nothing again (no WhatsApp
+ * welcome, no Momence lead, and `repeat` tells the page to hold back the Meta events).
  *
- * The record is written whatever happens next, including when the webhook is skipped for
- * a missing token or by `sendToMomence: false` on the /skip-lead route, because a lead
- * Momence never received is exactly the one worth having. The record never changes what
- * this returns - the caller's signup must not fail over an audit row.
- *
- * Two things are deliberately kept out of Momence, because both were filing the same
- * person as several leads:
- * - partial captures, which arrived alongside the completed lead for anyone who finished;
- * - a repeat of a submission sent shortly before, from someone who sent the form twice or
- *   refilled it after a reload.
- * Both are still stored here, and a partial still reaches respond.io - chasing an
- * abandoned form is the entire reason for capturing it.
- *
- * The row is stored before the repeat check, not after the webhook: two sends arriving
- * together then each see the other, and only the first gets through. `repeat` tells the
- * caller to hold back the Meta Lead events for the same reason.
+ * The record is written whatever happens next, including when the webhook is skipped by
+ * `sendToMomence: false` on the /skip-lead route, because a lead Momence never received is
+ * exactly the one worth having. The record never changes whether the signup succeeds.
  */
 export async function captureLead(
   payload: LeadCapturePayload,
   { sendToMomence = true }: { sendToMomence?: boolean } = {},
 ): Promise<{ ok: boolean; error?: string | null; skipped?: boolean; repeat?: boolean }> {
-  const { recordSubmission, recordSubmissionOutcome, earlierDuplicateSubmission } =
-    await import("./submission-store.server");
-
-  if (payload.stage === "partial") {
-    await syncRespondIoQuietly(payload);
-    const outcome: SubmissionWebhookOutcome = {
-      ok: false,
-      error: "Partial leads are not sent to Momence",
-      skipped: true,
-    };
-    const stored = await recordSubmission(payload, outcome);
-    if (!stored.stored) {
-      console.warn("[debug:signup] submission not recorded", { error: stored.error });
-    }
-    return outcome;
-  }
-
-  // Every submission reaches respond.io, whether or not Momence gets the lead.
-  await syncRespondIoQuietly(payload);
-
-  // Stored with no verdict yet; filled in below once we know what happened.
-  const stored = await recordSubmission(payload, { ok: false, skipped: true });
-  if (!stored.stored) {
-    console.warn("[debug:signup] submission not recorded", { error: stored.error });
-  }
-
-  const duplicate = stored.row ? await earlierDuplicateSubmission(payload, stored.row) : null;
-
-  let outcome: SubmissionWebhookOutcome;
-  if (duplicate) {
-    console.warn("[debug:signup] duplicate submission - lead webhook and Meta not resent", {
-      email: payload.email,
-      previouslyStoredAt: duplicate.createdAt,
-    });
-    outcome = {
-      ok: false,
-      error: `Duplicate of a submission stored at ${duplicate.createdAt} - lead webhook not resent`,
-      skipped: true,
-    };
-  } else if (!sendToMomence) {
-    outcome = { ok: false, error: "Lead webhook not sent for this signup", skipped: true };
-  } else {
-    outcome = await sendLeadToMomence(payload);
-  }
-
-  if (stored.row) await recordSubmissionOutcome(stored.row, outcome);
-
-  return { ...outcome, repeat: Boolean(duplicate) };
+  const store = await import("./submission-store.server");
+  return runCaptureLead(
+    payload,
+    { sendToMomence },
+    {
+      recordSubmission: store.recordSubmission,
+      findEarlierSubmission: store.findEarlierSubmission,
+      hasRecentCompletedSubmission: store.hasRecentCompletedSubmission,
+      foldRepeatSubmission: store.foldRepeatSubmission,
+      recordSubmissionOutcome: store.recordSubmissionOutcome,
+      syncRespondIo: syncRespondIoQuietly,
+      sendLeadToMomence,
+    },
+  );
 }
 
 async function signMemberWaivers({

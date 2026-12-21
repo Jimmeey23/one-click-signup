@@ -14,6 +14,12 @@ import {
   PARTIAL_SUBMISSIONS_TABLE,
   type SubmissionWebhookOutcome,
 } from "./submission-store.helpers.ts";
+import {
+  DUPLICATE_SUBMISSION_WINDOW_MS,
+  type EarlierSubmission,
+  type StoredSubmissionRef,
+  type SubmissionTable,
+} from "./lead-capture.helpers.ts";
 
 /** Columns added by later migrations; dropped and retried if the database lacks them. */
 const OPTIONAL_COLUMNS = new Set([
@@ -36,8 +42,7 @@ function submissionStoreConfig() {
   return { url: url.replace(/\/+$/, ""), key };
 }
 
-/** The stored row, so its outcome can be filled in once the lead webhook has run. */
-export type StoredSubmissionRef = { id: string; createdAt: string };
+export type { StoredSubmissionRef } from "./lead-capture.helpers.ts";
 
 /**
  * Stores one submission. Never throws: a submission record is an audit trail, and losing
@@ -149,45 +154,121 @@ export async function recordSubmissionOutcome(
   }
 }
 
-/**
- * How far back a stored submission still counts as the same one. Someone refilling the
- * form after a page reload, or sending it twice, was reaching Momence and Meta as a
- * second, third and fourth lead; a genuine second signup a day later is still let through.
- */
-export const DUPLICATE_SUBMISSION_WINDOW_MS = 60 * 60 * 1000;
+export { DUPLICATE_SUBMISSION_WINDOW_MS } from "./lead-capture.helpers.ts";
 
 /**
- * The earlier completed submission, inside the window, that makes `row` a repeat - if
- * there is one. Called after `row` is stored, so two sends racing each other both see one
- * another and only the first goes on to Momence and Meta. A row whose webhook explicitly
- * failed does not count: Momence never got that one, so the retry is allowed through.
- *
- * Fails open: an unreadable store must never block a real lead, so any error here is
- * logged and treated as "not a duplicate".
+ * Where to look for someone's earlier sends: the same phone or email, in the same table,
+ * inside the repeat window. A parent registering a second child is a new lead, not a
+ * repeat of the first; and a Juniors registration never makes the parent's own adult
+ * signup a repeat.
  */
-export async function earlierDuplicateSubmission(
+function sameSubmitterQuery(
   payload: LeadCapturePayload,
-  row: StoredSubmissionRef,
-): Promise<{ createdAt: string } | null> {
-  const config = submissionStoreConfig();
-  if (!config) return null;
-
+  window: { from: string; to: string },
+  select: string,
+): URLSearchParams | null {
   const filter = partialPruneFilter(payload);
   if (!filter) return null;
-
-  const createdAtMs = Date.parse(row.createdAt);
-  if (Number.isNaN(createdAtMs)) return null;
-
-  const query = new URLSearchParams({
-    select: "id,created_at,lead_webhook_ok",
+  return new URLSearchParams({
+    select,
     or: filter,
-    and: `(created_at.gte.${new Date(createdAtMs - DUPLICATE_SUBMISSION_WINDOW_MS).toISOString()},created_at.lte.${row.createdAt})`,
-    // A parent registering a second child is a new lead, not a repeat of the first; and a
-    // Juniors registration never makes the parent's own adult signup a repeat.
+    and: `(created_at.gte.${window.from},created_at.lte.${window.to})`,
     child_name: payload.childName?.trim() ? `eq.${payload.childName.trim()}` : "is.null",
     order: "created_at.asc,id.asc",
     limit: "50",
   });
+}
+
+/**
+ * The earliest earlier submission, inside the window, that makes `row` a repeat - if there
+ * is one. Called after `row` is stored, so two sends racing each other both see one
+ * another and only the first is treated as new.
+ *
+ * `momenceReceived` is false only when every earlier send's lead webhook explicitly failed:
+ * Momence never got this person, so the repeat may still carry the lead there - but it is
+ * a repeat all the same, so respond.io and Meta are not sent anything twice.
+ *
+ * Fails open: an unreadable store must never block a real lead, so any error here is
+ * logged and treated as "not a repeat".
+ */
+export async function findEarlierSubmission(
+  payload: LeadCapturePayload,
+  row: StoredSubmissionRef,
+  table: SubmissionTable = COMPLETED_SUBMISSIONS_TABLE,
+): Promise<EarlierSubmission | null> {
+  const config = submissionStoreConfig();
+  if (!config) return null;
+
+  const createdAtMs = Date.parse(row.createdAt);
+  if (Number.isNaN(createdAtMs)) return null;
+
+  const query = sameSubmitterQuery(
+    payload,
+    {
+      from: new Date(createdAtMs - DUPLICATE_SUBMISSION_WINDOW_MS).toISOString(),
+      to: row.createdAt,
+    },
+    "id,created_at,lead_webhook_ok",
+  );
+  if (!query) return null;
+
+  try {
+    const res = await fetch(`${config.url}/rest/v1/${table}?${query}`, {
+      headers: {
+        apikey: config.key,
+        Authorization: `Bearer ${config.key}`,
+        Accept: "application/json",
+      },
+    });
+    if (!res.ok) {
+      console.warn("Duplicate submission check failed:", res.status, await res.text().catch(() => ""));
+      return null;
+    }
+    const rows = (await res.json()) as Array<{
+      id?: string;
+      created_at?: string;
+      lead_webhook_ok?: boolean | null;
+    }>;
+    const earlier = rows.filter((candidate) => {
+      if (!candidate.id || !candidate.created_at || candidate.id === row.id) return false;
+      const candidateMs = Date.parse(candidate.created_at);
+      if (Number.isNaN(candidateMs)) return false;
+      // Same timestamp: the lower id wins, so exactly one of a tied pair goes through.
+      return candidateMs < createdAtMs || (candidateMs === createdAtMs && candidate.id < row.id);
+    });
+    const first = earlier[0];
+    if (!first?.id || !first.created_at) return null;
+    return {
+      id: first.id,
+      createdAt: first.created_at,
+      momenceReceived: earlier.some((candidate) => candidate.lead_webhook_ok !== false),
+    };
+  } catch (e) {
+    console.warn("Duplicate submission check failed:", e instanceof Error ? e.message : "unknown error");
+    return null;
+  }
+}
+
+/**
+ * Whether this person completed the form inside the repeat window. A partial capture from
+ * someone who already signed up is not an abandoned signup, so it is neither stored nor
+ * sent to respond.io (where it would tag them "Partial Signup"). Fails open to false.
+ */
+export async function hasRecentCompletedSubmission(payload: LeadCapturePayload): Promise<boolean> {
+  const config = submissionStoreConfig();
+  if (!config) return false;
+
+  const now = Date.now();
+  const query = sameSubmitterQuery(
+    payload,
+    {
+      from: new Date(now - DUPLICATE_SUBMISSION_WINDOW_MS).toISOString(),
+      to: new Date(now + 60_000).toISOString(),
+    },
+    "id",
+  );
+  if (!query) return false;
+  query.set("limit", "1");
 
   try {
     const res = await fetch(`${config.url}/rest/v1/${COMPLETED_SUBMISSIONS_TABLE}?${query}`, {
@@ -198,32 +279,52 @@ export async function earlierDuplicateSubmission(
       },
     });
     if (!res.ok) {
-      console.warn(
-        "Duplicate submission check failed:",
-        res.status,
-        await res.text().catch(() => ""),
-      );
-      return null;
+      console.warn("Completed submission check failed:", res.status, await res.text().catch(() => ""));
+      return false;
     }
-    const rows = (await res.json()) as Array<{
-      id?: string;
-      created_at?: string;
-      lead_webhook_ok?: boolean | null;
-    }>;
-    const earlier = rows.find((candidate) => {
-      if (!candidate.id || !candidate.created_at || candidate.id === row.id) return false;
-      if (candidate.lead_webhook_ok === false) return false;
-      const candidateMs = Date.parse(candidate.created_at);
-      // Same timestamp: the lower id wins, so exactly one of a tied pair goes through.
-      return candidateMs < createdAtMs || (candidateMs === createdAtMs && candidate.id < row.id);
-    });
-    return earlier?.created_at ? { createdAt: earlier.created_at } : null;
+    const rows = (await res.json()) as unknown[];
+    return Array.isArray(rows) && rows.length > 0;
   } catch (e) {
-    console.warn(
-      "Duplicate submission check failed:",
-      e instanceof Error ? e.message : "unknown error",
-    );
-    return null;
+    console.warn("Completed submission check failed:", e instanceof Error ? e.message : "unknown error");
+    return false;
+  }
+}
+
+/**
+ * Folds a repeat into the person's earlier row, so the table keeps one row per person:
+ * the earlier row's repeat_count goes up and it keeps the repeat's raw payload as
+ * last_repeat_raw, and the repeat's own row is removed. Both happen in one database
+ * function (see the 20261221 migration), so a row is never lost half way.
+ *
+ * Returns false when the fold did not happen - the function is not migrated yet, or the
+ * store errored - and the caller then leaves the repeat row in place, marked as a repeat.
+ */
+export async function foldRepeatSubmission(
+  table: SubmissionTable,
+  repeatId: string,
+  originalId: string,
+): Promise<boolean> {
+  const config = submissionStoreConfig();
+  if (!config || repeatId === originalId) return false;
+  try {
+    const res = await fetch(`${config.url}/rest/v1/rpc/fold_repeat_submission`, {
+      method: "POST",
+      headers: {
+        apikey: config.key,
+        Authorization: `Bearer ${config.key}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({ p_table: table, p_repeat_id: repeatId, p_original_id: originalId }),
+    });
+    if (!res.ok) {
+      console.warn("Repeat submission fold failed:", res.status, await res.text().catch(() => ""));
+      return false;
+    }
+    return (await res.json().catch(() => false)) === true;
+  } catch (e) {
+    console.warn("Repeat submission fold failed:", e instanceof Error ? e.message : "unknown error");
+    return false;
   }
 }
 

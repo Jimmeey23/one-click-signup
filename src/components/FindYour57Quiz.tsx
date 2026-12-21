@@ -122,6 +122,9 @@ export function FindYour57Quiz({ leadOnly = false }: { leadOnly?: boolean } = {}
   const submitPartialLead = useServerFn(captureLeadPartial);
   const partialCapturedRef = useRef(false);
   const signupStartedRef = useRef(false);
+  // True while a submit is on its way to the server, so a double tap cannot send twice
+  // before the disabled button re-renders.
+  const submitInFlightRef = useRef(false);
   const waiverTrackedRef = useRef(false);
   const sigRef = useRef<SignaturePadHandle | null>(null);
   const leadEventId = useRef(newId("lead"));
@@ -277,12 +280,13 @@ export function FindYour57Quiz({ leadOnly = false }: { leadOnly?: boolean } = {}
   }
 
   async function submitLead() {
-    if (!format) return;
+    if (!format || submitInFlightRef.current) return;
     if (!waiverAccepted) {
       setError("Please accept the terms and privacy policy to continue.");
       return;
     }
     signupStartedRef.current = true;
+    submitInFlightRef.current = true;
     setLoading(true);
     setError(null);
     const { metaCookies, fields } = trackingFields();
@@ -342,17 +346,19 @@ export function FindYour57Quiz({ leadOnly = false }: { leadOnly?: boolean } = {}
       setError(e instanceof Error ? e.message : "Something went wrong. Please try again.");
     } finally {
       setLoading(false);
+      submitInFlightRef.current = false;
     }
   }
 
   async function submit() {
-    if (!format || !location) return;
+    if (!format || !location || submitInFlightRef.current) return;
     const signatureRealSignature = sigRef.current?.toRealSignature() ?? undefined;
     if (!waiverAccepted || !signatureRealSignature) {
       setError("Please accept the waiver and sign in the box.");
       return;
     }
     signupStartedRef.current = true;
+    submitInFlightRef.current = true;
     setLoading(true);
     setError(null);
     const { metaCookies, fields } = trackingFields();
@@ -438,6 +444,7 @@ export function FindYour57Quiz({ leadOnly = false }: { leadOnly?: boolean } = {}
       setError(e instanceof Error ? e.message : "Signup failed");
     } finally {
       setLoading(false);
+      submitInFlightRef.current = false;
     }
   }
 

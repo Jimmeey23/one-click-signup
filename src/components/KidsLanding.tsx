@@ -183,6 +183,9 @@ export function KidsLanding({
   const [consentOpen, setConsentOpen] = useState(false);
   const [heroIndex, setHeroIndex] = useState(0);
   const sigRef = useRef<SignaturePadHandle | null>(null);
+  // True while a registration is on its way to the server, so a double tap cannot send
+  // it twice before the disabled button re-renders.
+  const submitInFlightRef = useRef(false);
   const signatureNameTouchedRef = useRef(false);
 
   const locationId = Number(form.locationId) || 0;
@@ -294,6 +297,7 @@ export function KidsLanding({
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitInFlightRef.current) return;
     const nextErrors = validate();
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
@@ -301,6 +305,7 @@ export function KidsLanding({
     const realSignature = sigRef.current?.toRealSignature();
     if (!realSignature) return;
 
+    submitInFlightRef.current = true;
     setSubmitting(true);
     setStatus(null);
 
@@ -378,6 +383,7 @@ export function KidsLanding({
       });
     } finally {
       setSubmitting(false);
+      submitInFlightRef.current = false;
     }
   }
 

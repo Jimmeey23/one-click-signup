@@ -262,6 +262,9 @@ export function OpenBarreLanding({
   // Set the moment a real submit starts, so a member who is midway through signing up is
   // never also recorded as an abandoned lead.
   const signupStartedRef = useRef(false);
+  // True while a submit is on its way to the server. The button's disabled state only
+  // applies after React re-renders, so a fast double tap could otherwise send twice.
+  const submitInFlightRef = useRef(false);
   const leadEventIdRef = useRef<string>(
     typeof window !== "undefined" && window.crypto?.randomUUID
       ? window.crypto.randomUUID()
@@ -532,6 +535,7 @@ export function OpenBarreLanding({
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (submitInFlightRef.current) return;
     if (!valid) {
       console.warn("[debug:signup] submit blocked - form invalid", {
         firstName: form.firstName.trim().length > 0,
@@ -550,6 +554,7 @@ export function OpenBarreLanding({
       return;
     }
     signupStartedRef.current = true;
+    submitInFlightRef.current = true;
     setLoading(true);
     setError(null);
     const params = new URLSearchParams(window.location.search);
@@ -557,6 +562,7 @@ export function OpenBarreLanding({
     if (!signatureRealSignature) {
       setError("Please add your signature in the box above to consent to the waiver.");
       setLoading(false);
+      submitInFlightRef.current = false;
       return;
     }
 
@@ -706,6 +712,7 @@ export function OpenBarreLanding({
       }
     } finally {
       setLoading(false);
+      submitInFlightRef.current = false;
     }
   }
 
