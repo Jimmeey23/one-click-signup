@@ -10,6 +10,7 @@ import {
   BENGALURU_LAVELLE_ROAD_LOCATION_ID,
   BENGALURU_PLASH_PILATES_LOCATION_ID,
   BENGALURU_PLASH_PILATES_MEMBERSHIP_ID,
+  BENGALURU_PLASH_PILATES_PRICE_INR,
   NEWCOMERS_2_FOR_1_MEMBERSHIP_ID,
   NEWCOMERS_2_FOR_1_PRICE_INR,
   OPEN_BARRE_MEMBERSHIP_ID,
@@ -75,7 +76,7 @@ export const MEMBERSHIP_OPTIONS: MembershipOption[] = [
     label: "Plash Pilates intro (paid)",
     description: "Plash Pilates, Sadashivnagar introductory session.",
     free: false,
-    priceInr: "0",
+    priceInr: BENGALURU_PLASH_PILATES_PRICE_INR,
     locationIds: [BENGALURU_PLASH_PILATES_LOCATION_ID],
   },
 ];

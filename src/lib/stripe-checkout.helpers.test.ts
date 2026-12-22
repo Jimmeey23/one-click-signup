@@ -11,7 +11,7 @@ import {
   BENGALURU_LAVELLE_ROAD_STRIPE_PRODUCT_ID,
   BENGALURU_PLASH_PILATES_LOCATION_ID,
   BENGALURU_PLASH_PILATES_MEMBERSHIP_ID,
-  BENGALURU_PLASH_PILATES_STRIPE_PRICE_ID,
+  BENGALURU_PLASH_PILATES_STRIPE_PRODUCT_ID,
 } from "./momence-booking.helpers.ts";
 
 describe("Stripe checkout helpers", () => {
@@ -93,7 +93,7 @@ describe("Stripe checkout helpers", () => {
     assert.equal(params.line_items?.[0]?.price_data?.product_data, undefined);
   });
 
-  it("builds Plash Pilates checkout with its full-price Stripe price and Momence package", () => {
+  it("builds Plash Pilates checkout with the Plash Pilates Single Class Package at 1260", () => {
     const params = buildBengaluruCheckoutSessionParams({
       memberId: 15199641,
       sessionId: 139066783,
@@ -105,7 +105,11 @@ describe("Stripe checkout helpers", () => {
     });
 
     assert.equal(params.metadata?.membershipId, String(BENGALURU_PLASH_PILATES_MEMBERSHIP_ID));
-    assert.equal(params.line_items?.[0]?.price, BENGALURU_PLASH_PILATES_STRIPE_PRICE_ID);
-    assert.equal(params.line_items?.[0]?.price_data, undefined);
+    assert.equal(params.line_items?.[0]?.price, undefined);
+    assert.equal(params.line_items?.[0]?.price_data?.unit_amount, 126000);
+    assert.equal(
+      params.line_items?.[0]?.price_data?.product,
+      BENGALURU_PLASH_PILATES_STRIPE_PRODUCT_ID,
+    );
   });
 });

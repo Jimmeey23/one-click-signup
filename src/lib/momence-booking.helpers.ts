@@ -14,8 +14,8 @@ export const BENGALURU_PLASH_PILATES_TAG_ID = 383332;
 export const BENGALURU_LAVELLE_ROAD_INTRO_MEMBERSHIP_ID = 654474;
 // Indiranagar has no first-class promo; new members go on the Copper + Cloves single class package.
 export const BENGALURU_INDIRANAGAR_MEMBERSHIP_ID = 548528;
-// Plash Pilates uses the full-price Bengaluru Studio Single Class package.
-export const BENGALURU_PLASH_PILATES_MEMBERSHIP_ID = 111528;
+// Plash Pilates uses its own "Plash Pilates Single Class Package" (INR 1200 + 5% GST).
+export const BENGALURU_PLASH_PILATES_MEMBERSHIP_ID = 891884;
 
 export function isBengaluruLocation(homeLocationId: number | undefined | null): boolean {
   return (
@@ -82,7 +82,11 @@ export const BENGALURU_LAVELLE_ROAD_INTRO_STRIPE_CHARGE_PRICE_INR = toGstInclusi
 export const BENGALURU_LAVELLE_ROAD_STRIPE_PRODUCT_ID = "prod_UykA65J7aUXlLe";
 export const BENGALURU_INDIRANAGAR_STRIPE_PRODUCT_ID = "prod_UykBa2v6q915IL";
 export const BENGALURU_PLASH_PILATES_STRIPE_PRODUCT_ID = "prod_TtKjd5Qbeo9xWj";
-export const BENGALURU_PLASH_PILATES_STRIPE_PRICE_ID = "price_1SvY3sFDEp8YEMWaXio0FOx8";
+// Momence catalog price of the Plash Pilates Single Class Package (pre-tax).
+export const BENGALURU_PLASH_PILATES_PRICE_INR = "1200";
+export const BENGALURU_PLASH_PILATES_STRIPE_CHARGE_PRICE_INR = toGstInclusiveInr(
+  BENGALURU_PLASH_PILATES_PRICE_INR,
+);
 
 export function bengaluruStripeProductIdForLocation(homeLocationId: number): string {
   if (homeLocationId === BENGALURU_LAVELLE_ROAD_LOCATION_ID) {
@@ -94,10 +98,9 @@ export function bengaluruStripeProductIdForLocation(homeLocationId: number): str
   return BENGALURU_INDIRANAGAR_STRIPE_PRODUCT_ID;
 }
 
-export function bengaluruStripePriceIdForLocation(homeLocationId: number): string | null {
-  return homeLocationId === BENGALURU_PLASH_PILATES_LOCATION_ID
-    ? BENGALURU_PLASH_PILATES_STRIPE_PRICE_ID
-    : null;
+// Every Bengaluru location is charged with an inline amount on its Stripe product.
+export function bengaluruStripePriceIdForLocation(_homeLocationId: number): string | null {
+  return null;
 }
 
 export function bengaluruIntroMembershipIdForLocation(homeLocationId: number): number | null {
@@ -116,8 +119,10 @@ export function bengaluruIntroMembershipIdForLocation(homeLocationId: number): n
 // Drop-in rate shown struck through on the schedule page (pre-tax, matches the studio's
 // posted single-class price - Indiranagar has no discount, so this equals its intro price).
 export function bengaluruDropInPriceInrForLocation(homeLocationId: number): string {
-  return homeLocationId === BENGALURU_LAVELLE_ROAD_LOCATION_ID ||
-    homeLocationId === BENGALURU_PLASH_PILATES_LOCATION_ID
+  if (homeLocationId === BENGALURU_PLASH_PILATES_LOCATION_ID) {
+    return BENGALURU_PLASH_PILATES_PRICE_INR;
+  }
+  return homeLocationId === BENGALURU_LAVELLE_ROAD_LOCATION_ID
     ? BENGALURU_LAVELLE_ROAD_DROP_IN_PRICE_INR
     : BENGALURU_INDIRANAGAR_PRICE_INR;
 }
@@ -127,7 +132,7 @@ export function bengaluruIntroChargePriceInrForLocation(homeLocationId: number):
   return homeLocationId === BENGALURU_LAVELLE_ROAD_LOCATION_ID
     ? BENGALURU_LAVELLE_ROAD_INTRO_STRIPE_CHARGE_PRICE_INR
     : homeLocationId === BENGALURU_PLASH_PILATES_LOCATION_ID
-      ? toGstInclusiveInr(BENGALURU_LAVELLE_ROAD_DROP_IN_PRICE_INR)
+      ? BENGALURU_PLASH_PILATES_STRIPE_CHARGE_PRICE_INR
       : BENGALURU_INDIRANAGAR_STRIPE_CHARGE_PRICE_INR;
 }
 
@@ -278,11 +283,11 @@ export function getSchedulePriceDisplay(
         originalPriceInCurrency: null,
         bookingPriceInCurrency:
           homeLocationId === BENGALURU_PLASH_PILATES_LOCATION_ID
-            ? BENGALURU_LAVELLE_ROAD_DROP_IN_PRICE_INR
+            ? BENGALURU_PLASH_PILATES_PRICE_INR
             : BENGALURU_INDIRANAGAR_PRICE_INR,
         label:
           homeLocationId === BENGALURU_PLASH_PILATES_LOCATION_ID
-            ? "Studio Single Class"
+            ? "Plash Pilates Single Class"
             : "Intro Pack",
         slashOriginalPrice: false,
       };

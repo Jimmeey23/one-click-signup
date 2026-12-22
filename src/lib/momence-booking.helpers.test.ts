@@ -110,19 +110,19 @@ describe("Momence booking helpers", () => {
     });
   });
 
-  it("uses the full-price Plash Pilates package without a discount", () => {
+  it("uses the Plash Pilates Single Class Package without a discount", () => {
     assert.equal(
       bengaluruIntroMembershipIdForLocation(BENGALURU_PLASH_PILATES_LOCATION_ID),
       BENGALURU_PLASH_PILATES_MEMBERSHIP_ID,
     );
     assert.equal(
       bengaluruIntroChargePriceInrForLocation(BENGALURU_PLASH_PILATES_LOCATION_ID),
-      "1418",
+      "1260",
     );
     assert.deepEqual(getSchedulePriceDisplay("Barre", BENGALURU_PLASH_PILATES_LOCATION_ID), {
       originalPriceInCurrency: null,
-      bookingPriceInCurrency: "1350",
-      label: "Studio Single Class",
+      bookingPriceInCurrency: "1200",
+      label: "Plash Pilates Single Class",
       slashOriginalPrice: false,
     });
   });
