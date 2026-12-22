@@ -230,24 +230,45 @@ async function findBoughtBengaluruMembershipId({
   return findCompatibleBoughtMembershipId(compatibleMemberships, membershipId);
 }
 
+const MOMENCE_PACK_PURCHASED_METADATA_KEY = "momencePackPurchasedAt";
+
+// Fulfilment runs from both the Stripe webhook and the return page (plus Stripe
+// retries and reloads). Once the class is booked, Momence reports the bought pack
+// as incompatible, so the compatibility lookup alone cannot tell us a pack was
+// already bought - we record the purchase on the Checkout Session so each payment
+// buys exactly one pack.
 async function ensureBengaluruMembership({
+  stripe,
+  checkoutSession,
   memberId,
   sessionId,
   homeLocationId,
   membershipId,
 }: {
+  stripe: Stripe;
+  checkoutSession: Stripe.Checkout.Session;
   memberId: number;
   sessionId: number;
   homeLocationId: number;
   membershipId: number;
 }) {
+  if (checkoutSession.metadata?.[MOMENCE_PACK_PURCHASED_METADATA_KEY]) return;
+
   const existing = await findBoughtBengaluruMembershipId({
     memberId,
     sessionId,
     homeLocationId,
     membershipId,
   });
-  if (existing) return;
+  if (existing) {
+    await markMomencePackPurchased(stripe, checkoutSession.id);
+    return;
+  }
+
+  // Claim before buying so a concurrent run (webhook vs. return page) sees the flag.
+  const latest = await stripe.checkout.sessions.retrieve(checkoutSession.id);
+  if (latest.metadata?.[MOMENCE_PACK_PURCHASED_METADATA_KEY]) return;
+  await markMomencePackPurchased(stripe, checkoutSession.id);
 
   const purchaseRequest = buildBengaluruIntroMembershipCheckoutRequest({
     memberId,
@@ -262,7 +283,19 @@ async function ensureBengaluruMembership({
       body: JSON.stringify(purchaseRequest.body),
     },
     "bengaluru",
-  );
+  ).catch(async (error) => {
+    // Purchase failed: release the claim so a retry can buy the pack.
+    await stripe.checkout.sessions
+      .update(checkoutSession.id, { metadata: { [MOMENCE_PACK_PURCHASED_METADATA_KEY]: "" } })
+      .catch(() => undefined);
+    throw error;
+  });
+}
+
+async function markMomencePackPurchased(stripe: Stripe, checkoutSessionId: string) {
+  await stripe.checkout.sessions.update(checkoutSessionId, {
+    metadata: { [MOMENCE_PACK_PURCHASED_METADATA_KEY]: new Date().toISOString() },
+  });
 }
 
 export async function fulfillBengaluruCheckoutSession(
@@ -285,7 +318,12 @@ export async function fulfillBengaluruCheckoutSession(
     homeLocationId: metadata.homeLocationId,
   };
 
-  await ensureBengaluruMembership({ ...bookingInput, membershipId: metadata.membershipId });
+  await ensureBengaluruMembership({
+    ...bookingInput,
+    stripe,
+    checkoutSession,
+    membershipId: metadata.membershipId,
+  });
 
   try {
     return await bookSessionWithMomenceMembership({
