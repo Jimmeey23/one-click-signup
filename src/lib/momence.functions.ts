@@ -26,6 +26,7 @@ import {
 } from "./membership-catalog.ts";
 import { JUNIORS_PROGRAM_NAME } from "./kids-program.ts";
 import { buildHostMemberCreateRequest, splitChildName } from "./momence-member.helpers.ts";
+import { openBarreMembershipIdForLocation } from "./momence-booking.helpers.ts";
 import {
   buildDashboardPublicWaiverSignRequests,
   KIDS_CHILD_PREDEFINED_WAIVER_IDS,
@@ -764,6 +765,23 @@ async function signMemberWaivers({
   };
 }
 
+type ActiveBoughtMembership = { membership?: { id?: number } | null };
+
+/** True when the member already holds (has bought) the given membership and it is still active. */
+async function memberHasActiveMembership(memberId: number, membershipId: number): Promise<boolean> {
+  const pageSize = 100;
+  for (let page = 0; page < 10; page += 1) {
+    const res = await momenceFetch<{ payload?: ActiveBoughtMembership[] }>(
+      `/host/members/${memberId}/bought-memberships/active?page=${page}&pageSize=${pageSize}`,
+      { method: "GET" },
+    );
+    const items = res.payload ?? [];
+    if (items.some((item) => item.membership?.id === membershipId)) return true;
+    if (items.length < pageSize) return false;
+  }
+  return false;
+}
+
 const signupAndEnrollDependencies: SignupAndEnrollDependencies = {
   createMember: async (request) =>
     momenceFetch<{ memberId: number }>(
@@ -779,6 +797,16 @@ const signupAndEnrollDependencies: SignupAndEnrollDependencies = {
     // Bengaluru has no free trial membership - members pay for the intro pack when they
     // book a class (Stripe checkout on the schedule page), not at signup.
     if (isBengaluruLocation(homeLocationId)) return;
+    // Momence returns the existing member for a repeat signup (same email/phone) on any
+    // route, so without this check every repeat send would grant another free class.
+    const membershipId = openBarreMembershipIdForLocation(homeLocationId);
+    if (await memberHasActiveMembership(memberId, membershipId)) {
+      console.warn("[debug:signup] open barre already held - not granted again", {
+        memberId,
+        membershipId,
+      });
+      return;
+    }
     const checkoutRequest = buildOpenBarreCheckoutRequestForLocation({ memberId, homeLocationId });
     await momenceFetch(checkoutRequest.path, {
       method: "POST",
